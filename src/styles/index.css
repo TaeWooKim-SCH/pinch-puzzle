@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: #000;
+  color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* IntroOverlay / CompleteOverlay 등장용 부드러운 페이드+팝. */
+@keyframes overlayIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-overlay-in {
+  animation: overlayIn 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* CompleteOverlay 트로피 아이콘 강조용 살짝 펄스. */
+@keyframes trophyPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+.animate-trophy {
+  animation: trophyPulse 1.6s ease-in-out infinite;
+}
