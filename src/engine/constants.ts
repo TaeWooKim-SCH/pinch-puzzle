@@ -53,6 +53,12 @@ export const COMPLETE_FLASH_PERIOD = 300;
  * 키오스크 무인 운영을 고려해 짧게(10초) 잡는다. 2단계에서 조정 가능.
  */
 export const IDLE_TIMEOUT_MS = 10_000;
+/**
+ * SELECTING 중 손 가시성이 false→true 또는 true→false로 안정됐다고 판정하는
+ * 연속 프레임 수. MediaPipe가 1~2 프레임을 가끔 놓치므로 디바운스가 필요.
+ * 60fps 기준 5프레임 ≈ 83ms — 사용자가 인지 못할 만큼 짧으면서도 깜빡임을 잡는다.
+ */
+export const HANDS_VISIBILITY_DEBOUNCE_FRAMES = 5;
 
 // === 키오스크 / 관리자 진입 ===
 /** 우상단 핫스팟을 이 횟수만큼 연속 클릭해야 관리자 진입. */

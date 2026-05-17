@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Hand,
   Maximize2,
   Minimize2,
   Music,
@@ -60,7 +61,10 @@ export default function GameScreen() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const navigate = useNavigate();
 
-  const { phase, score, total, error, lastResult, reset } = useGameEngine(canvasRef, videoRef);
+  const { phase, score, total, error, lastResult, handsVisible, reset } = useGameEngine(
+    canvasRef,
+    videoRef,
+  );
   const sfxEnabled = useSettingsStore((s) => s.settings.sfxEnabled);
   const musicEnabled = useSettingsStore((s) => s.settings.musicEnabled);
   const grid = useSettingsStore((s) => s.settings.grid);
@@ -191,6 +195,10 @@ export default function GameScreen() {
             <IntroOverlay grid={grid} onGridChange={(n) => setSetting('grid', n)} />
           )}
 
+          {/* 손 미인식 안내 — SELECTING 중 양손이 화면 밖일 때만.
+              IDLE로 떨어뜨려 IntroOverlay를 재노출하는 대신 진행 컨텍스트를 유지한다. */}
+          {phase === 'SELECTING' && !handsVisible && !error && <HandsMissingOverlay />}
+
           {/* 완료 — COMPLETE에서만. */}
           {phase === 'COMPLETE' && !error && (
             <CompleteOverlay
@@ -308,6 +316,26 @@ function IntroOverlay({ grid, onGridChange }: IntroOverlayProps) {
         <div className="rounded-lg border border-white/15 bg-white/5 px-4 py-3 text-xs opacity-75">
           <span className="font-mono">양손 핀치</span> → 영역 선택 → 캡쳐 → 조각 맞추기
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ===== HandsMissingOverlay =====
+
+function HandsMissingOverlay() {
+  return (
+    <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/55 px-6 backdrop-blur-[1px]">
+      <div className="animate-overlay-in w-full max-w-md rounded-2xl border border-white/10 bg-neutral-900/70 px-8 py-8 text-center shadow-2xl">
+        <div className="mx-auto mb-4 flex h-12 w-12 animate-pulse items-center justify-center rounded-full bg-amber-500/20 text-amber-300">
+          <Hand size={24} />
+        </div>
+        <h2 className="mb-2 text-2xl font-bold tracking-tight">손이 안 보여요</h2>
+        <p className="text-sm opacity-80">
+          양손을 다시 화면에 보여주세요.
+          <br />
+          핀치한 상태로 돌아오면 캡쳐 영역을 다시 그립니다.
+        </p>
       </div>
     </div>
   );

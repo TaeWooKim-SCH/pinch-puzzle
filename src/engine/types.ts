@@ -83,7 +83,12 @@ export interface Piece {
 
 /**
  * 한 세션의 완료 결과. onComplete 콜백 페이로드.
- * imageBlob은 좌우 반전 보정이 완료된 "사용자가 본 그대로"의 캡쳐 원본.
+ *
+ * onComplete는 COMPLETE 진입과 같은 동기 시점에 호출되어야 한다
+ * (React 상태 batching으로 phase 전환과 durationMs가 같은 렌더에 반영되도록).
+ * Blob 생성은 PNG 인코딩이 수백 ms 걸려 화면에 이전 세션의 시간이 잠시 보이는
+ * 버그를 일으켰다 — 1단계에서는 imageBlob을 쓰지 않으므로 제외한다.
+ * 3단계 갤러리 저장이 필요해지면 별도 API(예: getLatestCaptureBlob())로 노출.
  */
 export interface CompletionResult {
   /** 전체 조각 수(= grid*grid). */
@@ -92,8 +97,6 @@ export interface CompletionResult {
   score: number;
   /** SELECTING 시작부터 COMPLETE까지의 경과 시간(ms). */
   durationMs: number;
-  /** 캡쳐된 원본 이미지. 3단계에서 IndexedDB 저장에 사용. */
-  imageBlob: Blob;
 }
 
 // ===== 에러 =====
@@ -122,6 +125,12 @@ export interface GameEngineCallbacks {
   onScoreChange: (score: number, total: number) => void;
   /** COMPLETE 진입 시 1회. */
   onComplete: (result: CompletionResult) => void;
+  /**
+   * 양손 가시성 변화. SELECTING 중 손이 사라지거나 돌아올 때 디바운스 후 발화.
+   * MediaPipe가 1~2 프레임 누락하는 경우의 깜빡임을 막기 위해 N프레임 안정 후 발화.
+   * UI는 이 값과 phase==='SELECTING'을 조합해 "손을 화면에 보여주세요" 안내를 표시.
+   */
+  onHandsVisibilityChange: (visible: boolean) => void;
   /** 카메라/MediaPipe/캡쳐 오류 발생 시. */
   onError: (error: EngineError) => void;
 }

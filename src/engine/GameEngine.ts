@@ -18,6 +18,7 @@
 import { AudioBank } from './audio';
 import { Camera, CameraError } from './camera';
 import {
+  HANDS_VISIBILITY_DEBOUNCE_FRAMES,
   IDLE_TIMEOUT_MS,
   COMPLETE_RESTART_DELAY,
   DEFAULT_GRID,
@@ -30,7 +31,7 @@ import {
   CANVAS_W,
   CANVAS_H,
 } from './constants';
-import { captureToCanvas, canvasToPngBlob } from './capture';
+import { captureToCanvas } from './capture';
 import { pointInRect } from './coords';
 import { HandTracker, HandTrackerError, type HandObservation, type HandObservations } from './handTracker';
 import {
@@ -115,6 +116,24 @@ export class GameEngine {
   private sessionStartedAtMs = 0;
   private lastHandSeenAtMs = 0;
   private lastScoreReported = 0;
+  /**
+   * SELECTING 중 양손 가시성 디바운스 상태.
+   * - `reportedVisible`: 가장 최근 React로 알린 상태(중복 콜백 방지).
+   * - `pendingVisible`: 이번 프레임의 실시간 양손 검출 결과.
+   * - `pendingStreak`: pendingVisible이 reportedVisible과 다른 상태로 연속된 프레임 수.
+   *   N프레임 연속이면 콜백 발화.
+   * SELECTING 이외 phase에서는 사용하지 않음(IDLE/SOLVING/COMPLETE 진입 시 reportedVisible=true 리셋).
+   */
+  private handsReportedVisible = true;
+  private handsPendingStreak = 0;
+  /**
+   * SELECTING 중 한 번이라도 손이 화면을 벗어났는지 표시.
+   * true인 동안에는 핀치 해제로 캡쳐가 트리거되지 않는다 — "벗어나기 직전 위치로 캡쳐"
+   * 또는 "손이 돌아오는 순간 미핀치 상태로 즉시 캡쳐" 버그를 막기 위함.
+   * 양손이 모두 다시 핀치되면 false로 해제(사용자가 의도적으로 다시 잡았다는 신호).
+   * enterSelecting에서 false로 초기화.
+   */
+  private requiresPinchReacquire = false;
 
   private settings: MutableSettings = {
     pinchOn: PINCH_ON,
@@ -328,13 +347,48 @@ export class GameEngine {
         break;
 
       case 'SELECTING': {
-        // 캡쳐 사각형은 두 핀치 중심점 사이 — 화면의 핀치 강조 원과 일치하도록.
-        const leftPinchCenter = this.getPinchCenter(0);
-        const rightPinchCenter = this.getPinchCenter(1);
-        if (!leftPinchCenter || !rightPinchCenter || !leftDetected || !rightDetected) {
-          this.enterIdle();
+        // 양손이 다 보이는지 디바운스로 판정해 React로 알린다 (overlay 표시 용도).
+        // 캡쳐 사각형/캡쳐 트리거 제어는 디바운스에 의존하지 않고 즉시 반응해야 안정적이다.
+        this.updateHandsVisibility(leftDetected && rightDetected);
+
+        // === [1] 한 손이라도 화면을 벗어남 ===
+        // 사각형을 즉시 지운다. freeze 상태로 두면 (a) 벗어나기 직전 위치로 캡쳐되거나
+        // (b) 손이 돌아오는 순간 미핀치 상태로 즉시 캡쳐되는 불안정한 동작이 생긴다.
+        // 다음에 손이 돌아오면 핀치 상태부터 새로 평가한다.
+        if (!leftDetected || !rightDetected) {
+          this.captureRect = null;
+          this.requiresPinchReacquire = true;
+          if (this.isIdleTimedOut(nowMs)) {
+            this.enterIdle();
+          }
           break;
         }
+
+        // === [2] 양손 검출됐지만 핀치 landmark 누락 (이론상 거의 없음) ===
+        const leftPinchCenter = this.getPinchCenter(0);
+        const rightPinchCenter = this.getPinchCenter(1);
+        if (!leftPinchCenter || !rightPinchCenter) {
+          this.captureRect = null;
+          this.requiresPinchReacquire = true;
+          break;
+        }
+
+        // === [3] 재핀치 대기 중 (방금 [1]에서 돌아온 상태) ===
+        // 양손이 모두 핀치된 순간에만 사각형을 새로 그리기 시작한다.
+        // 미핀치 상태에서는 사각형을 그리지 않는다 — 의도하지 않은 캡쳐 방지.
+        if (this.requiresPinchReacquire) {
+          if (leftPinched && rightPinched) {
+            this.requiresPinchReacquire = false;
+            this.captureRect = rectBetween(leftPinchCenter, rightPinchCenter);
+          } else {
+            this.captureRect = null;
+          }
+          // 재핀치 직후 1프레임은 release 트리거 검사 생략 — 방금 잡은 핀치를
+          // 같은 프레임의 release 후보로 오인하지 않기 위함.
+          break;
+        }
+
+        // === [4] 정상 SELECTING — 양손 검출 + 재획득 요구 없음 ===
         this.captureRect = rectBetween(leftPinchCenter, rightPinchCenter);
 
         // 한 손이라도 핀치 해제 → 크기로 분기.
@@ -511,12 +565,45 @@ export class GameEngine {
     return noHandFor > this.settings.idleTimeoutMs;
   }
 
+  /**
+   * SELECTING 중 양손 가시성 디바운스 — 안정된 변화일 때만 onHandsVisibilityChange 발화.
+   * SELECTING 진입/이탈 시 resetHandsVisibility로 상태가 초기화된다.
+   */
+  private updateHandsVisibility(bothVisibleNow: boolean): void {
+    if (bothVisibleNow === this.handsReportedVisible) {
+      this.handsPendingStreak = 0;
+      return;
+    }
+    this.handsPendingStreak += 1;
+    if (this.handsPendingStreak >= HANDS_VISIBILITY_DEBOUNCE_FRAMES) {
+      this.handsReportedVisible = bothVisibleNow;
+      this.handsPendingStreak = 0;
+      this.callbacks.onHandsVisibilityChange(bothVisibleNow);
+    }
+  }
+
+  /**
+   * SELECTING 이외 phase로 전환되거나 처음 진입할 때 호출.
+   * 가시성 상태를 "보임"으로 리셋하고, 필요 시 콜백을 발화해 React 측 상태도 정상화한다.
+   */
+  private resetHandsVisibility(): void {
+    this.handsPendingStreak = 0;
+    if (!this.handsReportedVisible) {
+      this.handsReportedVisible = true;
+      this.callbacks.onHandsVisibilityChange(true);
+    }
+  }
+
   // ===== phase 진입 =====
 
   private enterPhase(next: Phase): void {
     if (this.phase === next) return;
     this.phase = next;
     this.phaseEnteredAtMs = performance.now();
+    // 모든 phase 전환마다 가시성 상태를 "보임"으로 정상화한다.
+    // - SELECTING 진입 시: 양손 검출이 보장된 상태이므로 true.
+    // - 그 외 phase: "손 안 보임" 안내가 의미 없으므로 false로 남아 있으면 곤란.
+    this.resetHandsVisibility();
     this.callbacks.onPhaseChange(next);
   }
 
@@ -535,6 +622,7 @@ export class GameEngine {
     this.sessionStartedAtMs = nowMs;
     this.lastHandSeenAtMs = nowMs;
     this.lastScoreReported = 0;
+    this.requiresPinchReacquire = false;
     this.enterPhase('SELECTING');
   }
 
@@ -564,23 +652,17 @@ export class GameEngine {
 
   private enterComplete(nowMs: number): void {
     this.completeStartedAtMs = nowMs;
-    this.enterPhase('COMPLETE');
-    this.audio.playComplete();
-    this.reportComplete().catch((e) => {
-      // 캡쳐 Blob 생성 실패는 게임 흐름은 계속됨. 에러만 보고.
-      this.reportError({ kind: 'capture_failed', cause: e });
-    });
-  }
-
-  private async reportComplete(): Promise<void> {
-    if (!this.capturedSource) return;
-    const blob = await canvasToPngBlob(this.capturedSource);
+    // onComplete를 phase 전환과 같은 동기 tick 안에서 호출해야 React 상태가
+    // batched 되어 첫 COMPLETE 렌더에 정확한 durationMs가 표시된다.
+    // 비동기로 미루면 phase는 먼저 바뀌고 lastResult는 한 박자 늦게 들어와
+    // "이전 게임 시간 → 새 시간"으로 깜빡인다.
     this.callbacks.onComplete({
       totalPieces: this.pieces.length,
       score: this.pieces.length,
-      durationMs: performance.now() - this.sessionStartedAtMs,
-      imageBlob: blob,
+      durationMs: nowMs - this.sessionStartedAtMs,
     });
+    this.enterPhase('COMPLETE');
+    this.audio.playComplete();
   }
 
   // ===== 에러 =====
